@@ -10,7 +10,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: wasm/go.mod
-      - name: WASM gerado bate com o fonte
+      - name: WASM gerado bate com o fonte (build reproduzível)
         run: |
           make wasm
           git diff --exit-code priv/numscript.wasm.sha256
