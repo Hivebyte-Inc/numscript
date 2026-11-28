@@ -34,6 +34,7 @@ defmodule Numscript.Runtime do
   @spec call(map(), keyword()) :: {:ok, map()} | {:error, Numscript.Error.t()}
   def call(pedido, opts \\ []) do
     {engine, module} = load!()
+    pedido = completar_quebra(pedido)
     timeout = Keyword.get(opts, :timeout, @timeout_padrao)
 
     {:ok, stdin} = Wasmex.Pipe.new()
@@ -73,6 +74,14 @@ defmodule Numscript.Runtime do
       {:error, motivo} -> {:error, Numscript.Error.new("Runtime", to_string(motivo))}
     end
   end
+
+  # A gramática do Numscript não aceita um comentário `//` na última linha sem
+  # quebra de linha depois: completa a quebra, que não muda o significado.
+  defp completar_quebra(%{script: script} = pedido) when is_binary(script) do
+    if String.ends_with?(script, "\n"), do: pedido, else: %{pedido | script: script <> "\n"}
+  end
+
+  defp completar_quebra(pedido), do: pedido
 
   defp executar(store, instance, timeout) do
     ref = make_ref()

@@ -58,6 +58,10 @@ defmodule NumscriptTest do
              Numscript.check("vars { monetary $v }\nsend $v (sorce = @a destination = @b)")
   end
 
+  test "comentário na última linha, sem quebra de linha" do
+    assert {:ok, _} = Numscript.check("send [BRL/2 1] (source = @world destination = @a)\n// fim")
+  end
+
   test "check lista as variáveis" do
     assert {:ok, %{vars: %{"valor" => "monetary"}}} = Numscript.check(@divisao)
   end
