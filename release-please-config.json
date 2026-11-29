@@ -5,7 +5,8 @@
       "release-type": "elixir",
       "package-name": "numscript",
       "changelog-path": "CHANGELOG.md",
-      "include-v-in-tag": true
+      "include-v-in-tag": true,
+      "bump-minor-pre-major": true
     }
   }
 }
