@@ -60,6 +60,16 @@ Repo.transaction(fn ->
 end)
 ```
 
+Which accounts a script touches can depend on the metadata (`meta(@cfg, "dest")`)
+and, with experimental features, on the balances themselves (an account built
+from a balance). Pass `:meta` and it is used when working out the
+dependencies. After the function returns, the dependencies are worked out
+again with the balances it read: if the script would now touch an account the
+function was not given, `run/3` refuses with
+`%Numscript.Error{kind: "UnlockedDependencies", details: %{"unlocked" => [...]}}`
+instead of running against an account that is not locked. This second look
+costs one more call to the interpreter (about 2 ms).
+
 ### Errors
 
 Errors are `%Numscript.Error{kind, message, start, end, details}`:
@@ -74,17 +84,72 @@ Errors are `%Numscript.Error{kind, message, start, end, details}`:
 
 `start` and `end` are `{line, column}` from 1, ready to highlight in an editor.
 
+Input the library cannot pass on (a float amount, a variable that is a map, a
+script that is not valid UTF-8, `%{amount: ..., "amount" => ...}` with the same
+name twice, ...) returns `{:error, %Numscript.Error{kind: "InvalidInput"}}`:
+`run/3`, `check/2` and `dependencies/4` do not raise for it. Waiting for an
+instance or running past `:timeout` returns `kind: "Timeout"`.
+
 ### API
 
 | Function | |
 | --- | --- |
 | `Numscript.run(script, vars, opts)` | postings, transaction and account metadata |
-| `Numscript.check(script)` | parses; returns the variables the script expects |
-| `Numscript.dependencies(script, vars)` | accounts and assets read and written |
+| `Numscript.check(script, opts)` | parses; returns the variables the script expects |
+| `Numscript.dependencies(script, vars, balances, opts)` | accounts and assets read and written (`:meta`) |
 | `Numscript.interpreter_version()` | version of the bundled interpreter |
 | `Numscript.features()` | experimental feature flags |
 
-`run/3` options: `:balances`, `:meta` (account metadata), `:features`, `:timeout`.
+`run/3` options: `:balances`, `:meta` (account metadata), `:features`, `:timeout`
+(ms, default 5000, for each call to the interpreter, waiting for a free
+instance included).
+
+## Security
+
+A Numscript script is code that moves money. Treat it like code, not like data.
+
+- **`@world` has no limit.** Any account called `world` can send any amount:
+  that is how money enters the ledger. This includes an account that comes
+  from a variable or from metadata. `vars { account $from }` with
+  `"from" => "world"` creates money out of nothing. If an account variable
+  comes from a user (a form, an API parameter), check it is not `"world"`, or
+  better, check it against the accounts that user may use. The same goes for
+  `allowing unbounded overdraft`, which lets a source go negative without a
+  limit.
+- **Scripts written by users.** If end users write scripts, they can send from
+  any account they name, mint from `@world`, overdraft and set metadata on any
+  account. Check the postings in `Result` against what that user is allowed
+  to do before writing them to the ledger. A script can also take up to
+  `:timeout` of CPU and up to `memory_limit` of memory, and a few of them at a
+  time can keep every instance of the pool busy. Keep the input size small
+  and the timeout short for scripts you did not write.
+- **The interpreter is sandboxed.** It runs as WebAssembly with no file
+  system, no environment variables and no network (WASI with nothing opened),
+  and each instance's memory is capped by `memory_limit`.
+- **Locking.** See [Balances and locking](#balances-and-locking): `run/3` never
+  runs against an account the `:balances` function was not given.
+
+### Verifying the bundled WASM
+
+`priv/numscript.wasm` ships compiled. At load, its SHA-256 is checked against
+`priv/numscript.wasm.sha256`. This catches a corrupted file, not a tampered
+one: both files come in the same package, so whoever can change one can
+change the other. What ties the binary to its source is that the build is
+reproducible. CI rebuilds it from `wasm/` on every push and fails if the hash
+differs. To check it yourself (Go, the version in `wasm/go.mod`):
+
+```sh
+make wasm                                  # rebuilds priv/numscript.wasm
+git diff --exit-code priv/numscript.wasm.sha256
+```
+
+For the copy in your `deps/`, compare it with a build from the same tag:
+
+```sh
+sha256sum deps/numscript/priv/numscript.wasm
+git clone --branch vX.Y.Z https://github.com/Hivebyte-Inc/numscript && cd numscript && make wasm
+cat priv/numscript.wasm.sha256
+```
 
 ## Experimental features
 
@@ -108,21 +173,33 @@ bumping the interpreter.
 
 ```elixir
 config :numscript,
-  pool_size: 8,           # live instances (default: System.schedulers_online())
-  compile_on_boot: true   # compile the WASM when the application starts
+  pool_size: 8,                      # live instances (default: System.schedulers_online())
+  memory_limit: 512 * 1024 * 1024,   # bytes per instance; a call needing more fails
+  recycle_above: 64 * 1024 * 1024,   # bytes; see below
+  compile_on_boot: true              # compile the WASM when the application starts
 ```
+
+WebAssembly memory only grows: an instance that once ran a large script keeps
+that memory while it lives, even if every later script is small. Memory does
+not keep growing with normal use; it stays at the largest script seen (about
+11 MiB after thousands of ordinary calls, about 43 MiB for an 80 KB script
+splitting into 5,000 destinations). After each call, an instance whose memory
+is above `recycle_above` is thrown away and a new one starts on the next
+request. Starting one takes about 3 ms. `recycle_above: :infinity` never
+recycles. `0` gives every call a fresh instance, so nothing is shared between
+calls, at the cost of those 3 ms each time.
 
 ## How it works
 
 `wasm/main.go` wraps the interpreter as a WASI reactor
 (`GOOS=wasip1 GOARCH=wasm -buildmode=c-shared`) exporting `alloc`, `handle` and
 `free`. Requests and responses are JSON, written to and read from the
-instance's memory. An internal pool keeps up to `pool_size` instances alive,
-each serving one call at a time; an instance whose call fails or times out is
-replaced.
-
-At load, the module's SHA-256 is checked against `priv/numscript.wasm.sha256`.
-CI rebuilds the WASM from source and checks that the hash matches.
+instance's memory. A pool ([NimblePool](https://hex.pm/packages/nimble_pool))
+keeps up to `pool_size` instances alive, each serving one call at a time and
+used in the caller's process. A caller that gives up waiting leaves the line
+without holding an instance. An instance is replaced when its call fails or
+times out, when its caller dies or raises while holding it, or when it grew
+past `recycle_above`.
 
 ### Upgrading the interpreter
 

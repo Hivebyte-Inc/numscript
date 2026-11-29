@@ -1,120 +1,82 @@
 defmodule Numscript.Pool do
   @moduledoc false
-  # A small pool of live instances. Instances are created on demand, up to
-  # `:pool_size` (default: the number of schedulers); callers wait in line when
-  # all are busy. An instance whose call failed or timed out, or whose caller
-  # died holding it, is thrown away and replaced on the next request.
-  use GenServer
+  # A pool of live instances, on NimblePool. Instances are created on demand,
+  # up to `:pool_size` (default: the number of schedulers); callers wait in
+  # line when all are busy, up to their timeout.
+  #
+  # The instance is used in the caller's process. NimblePool takes care of the
+  # hard cases: a caller that gives up waiting is taken out of the line (it is
+  # never handed an instance later), and an instance whose caller died or
+  # raised while holding it is thrown away.
+  #
+  # An instance is also thrown away, and replaced on the next request, when its
+  # call failed or timed out (the Go runtime inside may be half-way through
+  # something), or when its memory grew past `:recycle_above`: WebAssembly
+  # memory only grows, so an instance that once ran a large script would keep
+  # that memory for good.
+  @behaviour NimblePool
 
   alias Numscript.{Instance, Runtime}
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  @mib 1024 * 1024
+  @defaults [memory_limit: 512 * @mib, recycle_above: 64 * @mib]
 
-  @doc "Runs `fun.(instance)` with an instance from the pool."
-  def with_instance(fun, timeout) do
-    case GenServer.call(__MODULE__, :checkout, timeout) do
-      {:ok, instance} ->
-        try do
-          result = fun.(instance)
-          GenServer.cast(__MODULE__, {:checkin, instance, healthy?(result)})
-          result
-        catch
-          kind, reason ->
-            GenServer.cast(__MODULE__, {:checkin, instance, false})
-            :erlang.raise(kind, reason, __STACKTRACE__)
-        end
+  def child_spec(opts) do
+    name = Keyword.get(opts, :name, __MODULE__)
 
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp healthy?({:ok, _}), do: true
-  defp healthy?(_), do: false
-
-  @impl true
-  def init(opts) do
     size =
-      Keyword.get(opts, :size) || Application.get_env(:numscript, :pool_size) ||
-        System.schedulers_online()
+      opts[:size] || Application.get_env(:numscript, :pool_size) || System.schedulers_online()
 
-    {:ok, %{size: size, idle: [], busy: %{}, waiting: :queue.new()}}
+    config =
+      Map.new(@defaults, fn {key, default} ->
+        {key,
+         Keyword.get_lazy(opts, key, fn -> Application.get_env(:numscript, key, default) end)}
+      end)
+
+    %{
+      id: name,
+      start:
+        {NimblePool, :start_link,
+         [[worker: {__MODULE__, config}, pool_size: size, lazy: true, name: name]]}
+    }
   end
 
-  @impl true
-  def handle_call(:checkout, from, state) do
-    case take(state) do
-      {:ok, instance, state} -> {:reply, {:ok, instance}, lend(state, instance, from)}
-      :full -> {:noreply, %{state | waiting: :queue.in(from, state.waiting)}}
-      {:error, reason, state} -> {:reply, {:error, reason}, state}
+  @doc """
+  Runs `fun.(instance)` with an instance from `pool`, waiting at most
+  `timeout` ms for one to be free. Returns `{:error, :timeout}` if none was.
+  """
+  def with_instance(pool \\ __MODULE__, fun, timeout) do
+    NimblePool.checkout!(
+      pool,
+      :checkout,
+      fn _from, {instance, config} ->
+        result = fun.(instance)
+        {result, if(keep?(result, instance, config), do: :keep, else: :discard)}
+      end,
+      timeout
+    )
+  catch
+    :exit, {:timeout, {NimblePool, :checkout, _}} -> {:error, :timeout}
+  end
+
+  defp keep?({:ok, _}, _instance, %{recycle_above: :infinity}), do: true
+  defp keep?({:ok, _}, instance, %{recycle_above: max}), do: Instance.memory_size(instance) <= max
+  defp keep?(_error, _instance, _config), do: false
+
+  @impl NimblePool
+  def init_worker(config) do
+    # About 3 ms: the module is already compiled (Runtime.load!/0, at boot).
+    case Instance.new(Runtime.load!(), config.memory_limit) do
+      {:ok, instance} -> {:ok, instance, config}
+      {:error, reason} -> raise "could not start a numscript instance: #{inspect(reason)}"
     end
   end
 
-  @impl true
-  def handle_cast({:checkin, instance, healthy?}, state) do
-    {_, busy} = pop_busy(state.busy, instance)
-    state = %{state | busy: busy}
-    state = if healthy?, do: %{state | idle: [instance | state.idle]}, else: state
-    {:noreply, serve_waiting(state)}
-  end
+  @impl NimblePool
+  def handle_checkout(:checkout, _from, instance, config),
+    do: {:ok, {instance, config}, instance, config}
 
-  # The caller died holding an instance: it may be mid-call, so it is discarded.
-  @impl true
-  def handle_info({:DOWN, mref, :process, _pid, _reason}, state) do
-    busy = state.busy |> Enum.reject(fn {_inst, {ref, _}} -> ref == mref end) |> Map.new()
-    {:noreply, serve_waiting(%{state | busy: busy})}
-  end
-
-  defp take(%{idle: [instance | rest]} = state), do: {:ok, instance, %{state | idle: rest}}
-
-  defp take(state) do
-    if map_size(state.busy) < state.size do
-      case Instance.new(Runtime.load!()) do
-        {:ok, instance} -> {:ok, instance, state}
-        {:error, reason} -> {:error, reason, state}
-      end
-    else
-      :full
-    end
-  end
-
-  defp lend(state, instance, {pid, _} = _from) do
-    %{state | busy: Map.put(state.busy, instance, {Process.monitor(pid), pid})}
-  end
-
-  defp pop_busy(busy, instance) do
-    case Map.pop(busy, instance) do
-      {{mref, _pid}, busy} ->
-        Process.demonitor(mref, [:flush])
-        {:ok, busy}
-
-      {nil, busy} ->
-        {:missing, busy}
-    end
-  end
-
-  defp serve_waiting(state) do
-    case :queue.out(state.waiting) do
-      {:empty, _} ->
-        state
-
-      {{:value, {pid, _} = from}, rest} ->
-        if Process.alive?(pid) do
-          case take(%{state | waiting: rest}) do
-            {:ok, instance, state} ->
-              GenServer.reply(from, {:ok, instance})
-              lend(state, instance, from)
-
-            :full ->
-              state
-
-            {:error, reason, state} ->
-              GenServer.reply(from, {:error, reason})
-              serve_waiting(state)
-          end
-        else
-          serve_waiting(%{state | waiting: rest})
-        end
-    end
-  end
+  @impl NimblePool
+  def handle_checkin(:keep, _from, instance, config), do: {:ok, instance, config}
+  def handle_checkin(:discard, _from, _instance, config), do: {:remove, :discard, config}
 end

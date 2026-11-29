@@ -9,7 +9,7 @@ defmodule Numscript.Instance do
   defstruct [:store, :instance, :memory]
 
   @doc "Instantiates the compiled module and initializes the Go runtime."
-  def new({engine, module}) do
+  def new({engine, module}, memory_limit \\ 512 * 1024 * 1024) do
     {:ok, stdin} = Wasmex.Pipe.new()
     {:ok, stdout} = Wasmex.Pipe.new()
     {:ok, stderr} = Wasmex.Pipe.new()
@@ -21,7 +21,7 @@ defmodule Numscript.Instance do
       stderr: stderr
     }
 
-    limits = %Wasmex.StoreLimits{memory_size: 512 * 1024 * 1024}
+    limits = %Wasmex.StoreLimits{memory_size: memory_limit}
 
     with {:ok, store} <- Wasmex.Store.new_wasi(wasi, limits, engine),
          {:ok, instance} <- Wasmex.Instance.new(store, module, %{}),
@@ -41,10 +41,17 @@ defmodule Numscript.Instance do
       out_ptr = Bitwise.bsr(packed, 32)
       out_len = Bitwise.band(packed, 0xFFFFFFFF)
       response = Wasmex.Memory.read_binary(store, memory, out_ptr, out_len)
-      {:ok, _} = invoke(store, instance, "free", [out_ptr], timeout)
-      {:ok, response}
+
+      case invoke(store, instance, "free", [out_ptr], timeout) do
+        {:ok, _} -> {:ok, response}
+        error -> error
+      end
     end
   end
+
+  @doc "Size of the instance's linear memory, in bytes. It never shrinks."
+  def memory_size(%__MODULE__{store: store, memory: memory}),
+    do: Wasmex.Memory.size(store, memory)
 
   defp invoke(store, instance, name, params, timeout) do
     ref = make_ref()
