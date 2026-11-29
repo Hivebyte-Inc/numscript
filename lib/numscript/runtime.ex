@@ -5,7 +5,7 @@ defmodule Numscript.Runtime do
   The module is compiled once (`load!/0`, called when the application starts)
   and kept in `:persistent_term`; its SHA-256 is checked against
   `priv/numscript.wasm.sha256` first. Requests go to a pool of live instances
-  (`Numscript.Pool`): the Go runtime inside each one starts once, so a request
+  (an internal pool): the Go runtime inside each one starts once, so a request
   is just a function call.
   """
 

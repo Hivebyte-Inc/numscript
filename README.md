@@ -117,7 +117,7 @@ config :numscript,
 `wasm/main.go` wraps the interpreter as a WASI reactor
 (`GOOS=wasip1 GOARCH=wasm -buildmode=c-shared`) exporting `alloc`, `handle` and
 `free`. Requests and responses are JSON, written to and read from the
-instance's memory. `Numscript.Pool` keeps up to `pool_size` instances alive,
+instance's memory. An internal pool keeps up to `pool_size` instances alive,
 each serving one call at a time; an instance whose call fails or times out is
 replaced.
 
