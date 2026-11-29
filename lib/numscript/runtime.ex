@@ -1,106 +1,83 @@
 defmodule Numscript.Runtime do
   @moduledoc """
-  Executa o `numscript.wasm`: um pedido JSON na entrada padrão, uma resposta JSON
-  na saída padrão.
+  Runs requests against `numscript.wasm`.
 
-  O módulo é compilado uma vez (`load!/0`, chamado no boot da aplicação) e fica em
-  `:persistent_term`. Cada chamada cria um store e uma instância novos, que são
-  baratos; o caro é a compilação, feita só uma vez.
+  The module is compiled once (`load!/0`, called when the application starts)
+  and kept in `:persistent_term`; its SHA-256 is checked against
+  `priv/numscript.wasm.sha256` first. Requests go to a pool of live instances
+  (`Numscript.Pool`): the Go runtime inside each one starts once, so a request
+  is just a function call.
   """
 
-  @chave {__MODULE__, :modulo}
-  @timeout_padrao 5_000
+  @key {__MODULE__, :module}
+  @default_timeout 5_000
 
-  @doc "Compila o WASM e guarda engine e módulo. Idempotente."
+  @doc "Verifies and compiles the WASM module, once. Returns `{engine, module}`."
   def load! do
-    case :persistent_term.get(@chave, nil) do
+    case :persistent_term.get(@key, nil) do
       nil ->
+        bytes = File.read!(wasm_path())
+        verify!(bytes)
         config = %Wasmex.EngineConfig{} |> Wasmex.EngineConfig.cranelift_opt_level(:speed)
         {:ok, engine} = Wasmex.Engine.new(config)
         {:ok, store} = Wasmex.Store.new(nil, engine)
-        {:ok, module} = Wasmex.Module.compile(store, File.read!(wasm_path()))
-        :persistent_term.put(@chave, {engine, module})
+        {:ok, module} = Wasmex.Module.compile(store, bytes)
+        :persistent_term.put(@key, {engine, module})
         {engine, module}
 
-      carregado ->
-        carregado
+      loaded ->
+        loaded
     end
   end
 
-  @doc "Caminho do `numscript.wasm` embutido."
+  @doc "Path of the bundled `numscript.wasm`."
   def wasm_path, do: Application.app_dir(:numscript, ["priv", "numscript.wasm"])
 
-  @doc "Manda `pedido` (mapa) ao WASM e devolve a resposta já decodificada."
-  @spec call(map(), keyword()) :: {:ok, map()} | {:error, Numscript.Error.t()}
-  def call(pedido, opts \\ []) do
-    {engine, module} = load!()
-    pedido = completar_quebra(pedido)
-    timeout = Keyword.get(opts, :timeout, @timeout_padrao)
+  @doc "The SHA-256 the bundled WASM must have (from `priv/numscript.wasm.sha256`)."
+  def expected_sha256 do
+    Application.app_dir(:numscript, ["priv", "numscript.wasm.sha256"])
+    |> File.read!()
+    |> String.split()
+    |> hd()
+  end
 
-    {:ok, stdin} = Wasmex.Pipe.new()
-    {:ok, stdout} = Wasmex.Pipe.new()
-    {:ok, stderr} = Wasmex.Pipe.new()
-    Wasmex.Pipe.write(stdin, JSON.encode!(pedido))
-    Wasmex.Pipe.seek(stdin, 0)
+  defp verify!(bytes) do
+    actual = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
-    wasi = %Wasmex.Wasi.WasiOptions{
-      args: ["numscript"],
-      stdin: stdin,
-      stdout: stdout,
-      stderr: stderr
-    }
-
-    limites = %Wasmex.StoreLimits{memory_size: 256 * 1024 * 1024}
-
-    with {:ok, store} <- Wasmex.Store.new_wasi(wasi, limites, engine),
-         {:ok, instance} <- Wasmex.Instance.new(store, module, %{}),
-         {:ok, resultado} <- executar(store, instance, timeout) do
-      Wasmex.Pipe.seek(stdout, 0)
-
-      # O Go termina com proc_exit(0), que o wasmtime devolve como trap. Por isso
-      # vale a saída: se ela tem a resposta completa, a execução terminou bem.
-      with saida when saida != "" <- Wasmex.Pipe.read(stdout),
-           {:ok, resposta} <- JSON.decode(saida) do
-        {:ok, resposta}
-      else
-        _ ->
-          Wasmex.Pipe.seek(stderr, 0)
-          erro = Wasmex.Pipe.read(stderr)
-          motivo = if erro == "", do: inspect(resultado), else: erro
-          {:error, Numscript.Error.new("Runtime", "o WASM não respondeu: " <> motivo)}
-      end
-    else
-      {:error, %Numscript.Error{} = e} -> {:error, e}
-      {:error, motivo} -> {:error, Numscript.Error.new("Runtime", to_string(motivo))}
+    if actual != expected_sha256() do
+      raise "numscript.wasm does not match priv/numscript.wasm.sha256 (got #{actual})"
     end
   end
 
-  # A gramática do Numscript não aceita um comentário `//` na última linha sem
-  # quebra de linha depois: completa a quebra, que não muda o significado.
-  defp completar_quebra(%{script: script} = pedido) when is_binary(script) do
-    if String.ends_with?(script, "\n"), do: pedido, else: %{pedido | script: script <> "\n"}
-  end
+  @doc "Sends `request` (a map) to the interpreter and returns the decoded response."
+  @spec call(map(), keyword()) :: {:ok, map()} | {:error, Numscript.Error.t()}
+  def call(request, opts \\ []) do
+    timeout = Keyword.get(opts, :timeout, @default_timeout)
+    json = request |> complete_newline() |> JSON.encode!()
 
-  defp completar_quebra(pedido), do: pedido
-
-  defp executar(store, instance, timeout) do
-    ref = make_ref()
-
-    :ok =
-      Wasmex.Instance.call_exported_function(
-        store,
-        instance,
-        "_start",
-        [],
-        {self(), ref},
-        timeout
+    result =
+      Numscript.Pool.with_instance(
+        fn instance -> Numscript.Instance.request(instance, json, timeout) end,
+        timeout + 5_000
       )
 
-    receive do
-      {^ref, resultado} -> {:ok, resultado}
-    after
-      timeout + 1_000 ->
-        {:error, Numscript.Error.new("Timeout", "o script passou de #{timeout} ms")}
+    case result do
+      {:ok, response} ->
+        {:ok, JSON.decode!(response)}
+
+      {:error, :timeout} ->
+        {:error, Numscript.Error.new("Timeout", "the script took longer than #{timeout} ms")}
+
+      {:error, reason} ->
+        {:error, Numscript.Error.new("Runtime", to_string(reason))}
     end
   end
+
+  # The Numscript grammar rejects a `//` comment on the last line when no
+  # newline follows it: add the newline, which does not change the meaning.
+  defp complete_newline(%{script: script} = request) when is_binary(script) do
+    if String.ends_with?(script, "\n"), do: request, else: %{request | script: script <> "\n"}
+  end
+
+  defp complete_newline(request), do: request
 end

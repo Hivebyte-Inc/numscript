@@ -1,11 +1,12 @@
 defmodule Numscript.Error do
   @moduledoc """
-  Erro de parse, de execução ou do runtime.
+  A parse, execution or runtime error.
 
-  `kind` é o nome do erro no interpretador (`"MissingFundsErr"`, `"ParserError"`,
-  `"MissingVariableErr"`...) ou `"Runtime"`/`"Timeout"`. `start`/`end` são
-  `{linha, coluna}` contando de 1, quando o erro aponta um trecho do script.
-  `details` traz os campos do erro (ex.: `"needed"`, `"available"`, `"asset"`).
+  `kind` is the error's name in the interpreter (`"MissingFundsErr"`,
+  `"ParserError"`, `"MissingVariableErr"`, ...) or `"Runtime"`/`"Timeout"`.
+  `start`/`end` are `{line, column}`, counting from 1, when the error points
+  at a piece of the script. `details` has the error's fields (for example
+  `"needed"`, `"available"` and `"asset"` for missing funds).
   """
   defexception [:kind, :message, :start, :end, details: %{}, errors: []]
 
@@ -21,20 +22,20 @@ defmodule Numscript.Error do
   def new(kind, message), do: %__MODULE__{kind: kind, message: message}
 
   @doc false
-  def from_json(%{"kind" => kind, "message" => msg} = e, todos \\ []) do
+  def from_json(%{"kind" => kind, "message" => msg} = e, all \\ []) do
     %__MODULE__{
       kind: kind,
       message: msg,
       start: pos(e["start"]),
       end: pos(e["end"]),
       details: e["details"] || %{},
-      errors: Enum.map(todos, &from_json/1)
+      errors: Enum.map(all, &from_json/1)
     }
   end
 
   defp pos(%{"line" => l, "col" => c}), do: {l, c}
   defp pos(_), do: nil
 
-  @doc "Fundos insuficientes?"
+  @doc "Is it a lack of funds?"
   def missing_funds?(%__MODULE__{kind: k}), do: k == "MissingFundsErr"
 end
