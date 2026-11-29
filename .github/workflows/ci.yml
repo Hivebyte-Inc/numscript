@@ -10,7 +10,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: wasm/go.mod
-      - name: WASM gerado bate com o fonte (build reproduzível)
+      - name: The WASM matches its source (reproducible build)
         run: |
           make wasm
           git diff --exit-code priv/numscript.wasm.sha256
@@ -19,4 +19,6 @@ jobs:
           otp-version: "28"
           elixir-version: "1.19"
       - run: mix deps.get
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
       - run: mix test

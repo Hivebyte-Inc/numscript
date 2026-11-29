@@ -1,33 +1,33 @@
 defmodule NumscriptTest do
   use ExUnit.Case, async: true
 
-  @divisao """
-  vars { monetary $valor }
-  send $valor (
-    source = @receitas allowing unbounded overdraft
+  @split """
+  vars { monetary $amount }
+  send $amount (
+    source = @revenue allowing unbounded overdraft
     destination = {
-      30% to @reserva
-      50% to @investimentos
-      remaining to @caixa
+      30% to @savings
+      50% to @investments
+      remaining to @checking
     }
   )
   """
 
-  test "distribui 30/50/restante" do
+  test "splits 30/50/remaining" do
     assert {:ok, %Numscript.Result{postings: ps}} =
-             Numscript.run(@divisao, %{"valor" => "BRL/2 1000000"})
+             Numscript.run(@split, %{"amount" => "USD/2 1000000"})
 
     assert Enum.map(ps, &{&1.destination, &1.amount}) ==
-             [{"reserva", 300_000}, {"investimentos", 500_000}, {"caixa", 200_000}]
+             [{"savings", 300_000}, {"investments", 500_000}, {"checking", 200_000}]
   end
 
-  test "aceita monetary como tupla" do
-    assert {:ok, %{postings: [_, _, _]}} = Numscript.run(@divisao, %{valor: {"BRL/2", 100}})
+  test "accepts monetary values as tuples" do
+    assert {:ok, %{postings: [_, _, _]}} = Numscript.run(@split, %{amount: {"USD/2", 100}})
   end
 
-  test "um real em três: arredonda para baixo e distribui o resto de cima para baixo" do
+  test "one dollar in three: rounds down and hands the remainder out from the top" do
     script = """
-    send [BRL/2 100] (
+    send [USD/2 100] (
       source = @world
       destination = { 1/3 to @a  1/3 to @b  remaining to @c }
     )
@@ -37,78 +37,93 @@ defmodule NumscriptTest do
     assert Enum.map(ps, & &1.amount) == [34, 33, 33]
   end
 
-  test "saldo insuficiente vem estruturado" do
-    script = "send [BRL/2 500] (source = @caixa destination = @fornecedor)"
+  test "missing funds come back structured" do
+    script = "send [USD/2 500] (source = @cash destination = @supplier)"
 
     assert {:error, %Numscript.Error{kind: "MissingFundsErr", details: d} = e} =
-             Numscript.run(script, %{}, balances: %{"caixa" => %{"BRL/2" => 200}})
+             Numscript.run(script, %{}, balances: %{"cash" => %{"USD/2" => 200}})
 
     assert Numscript.Error.missing_funds?(e)
-    assert d["needed"] == "500" and d["available"] == "200" and d["asset"] == "BRL/2"
+    assert d["needed"] == "500" and d["available"] == "200" and d["asset"] == "USD/2"
   end
 
-  test "zero postings não é erro" do
-    script = "send [BRL/2 0] (source = @a destination = @b)"
+  test "zero postings are not an error" do
+    script = "send [USD/2 0] (source = @a destination = @b)"
     assert {:ok, %{postings: ps}} = Numscript.run(script)
     assert Enum.all?(ps, &(&1.amount == 0))
   end
 
-  test "erro de sintaxe tem linha e coluna" do
+  test "a syntax error has line and column" do
     assert {:error, %Numscript.Error{kind: "ParserError", start: {2, _}}} =
              Numscript.check("vars { monetary $v }\nsend $v (sorce = @a destination = @b)")
   end
 
-  test "comentário na última linha, sem quebra de linha" do
-    assert {:ok, _} = Numscript.check("send [BRL/2 1] (source = @world destination = @a)\n// fim")
+  test "a comment on the last line, with no newline after it" do
+    assert {:ok, _} = Numscript.check("send [USD/2 1] (source = @world destination = @a)\n// end")
   end
 
-  test "check lista as variáveis" do
-    assert {:ok, %{vars: %{"valor" => "monetary"}}} = Numscript.check(@divisao)
+  test "check lists the variables" do
+    assert {:ok, %{vars: %{"amount" => "monetary"}}} = Numscript.check(@split)
   end
 
-  test "variável faltando" do
-    assert {:error, %Numscript.Error{kind: "MissingVariableErr"}} = Numscript.run(@divisao, %{})
+  test "missing variable" do
+    assert {:error, %Numscript.Error{kind: "MissingVariableErr"}} = Numscript.run(@split, %{})
   end
 
-  test "dependências vêm ordenadas e a função de saldos as recebe" do
+  test "dependencies come sorted and the balances function receives them" do
     script = """
-    vars { account $de account $para }
-    send [BRL/2 100] (source = $de destination = $para)
+    vars { account $from account $to }
+    send [USD/2 100] (source = $from destination = $to)
     """
 
-    vars = %{"de" => "z:conta", "para" => "a:conta"}
-    assert {:ok, %{reads: [{"z:conta", "BRL/2"}]}} = Numscript.dependencies(script, vars)
+    vars = %{"from" => "z:account", "to" => "a:account"}
+    assert {:ok, %{reads: [{"z:account", "USD/2"}]}} = Numscript.dependencies(script, vars)
 
-    eu = self()
+    me = self()
 
-    saldos = fn deps ->
-      send(eu, {:deps, deps})
-      %{"z:conta" => %{"BRL/2" => 100}}
+    balances = fn deps ->
+      send(me, {:deps, deps})
+      %{"z:account" => %{"USD/2" => 100}}
     end
 
-    assert {:ok, %{postings: [%{amount: 100}]}} = Numscript.run(script, vars, balances: saldos)
+    assert {:ok, %{postings: [%{amount: 100}]}} = Numscript.run(script, vars, balances: balances)
     assert_received {:deps, deps}
-    assert {"z:conta", "BRL/2"} in deps
+    assert {"z:account", "USD/2"} in deps
   end
 
-  test "metadados de transação" do
+  test "transaction metadata" do
     script = """
-    send [BRL/2 1] (source = @world destination = @a)
+    send [USD/2 1] (source = @world destination = @a)
     set_tx_meta("ref", "abc")
     """
 
     assert {:ok, %{tx_meta: %{"ref" => "abc"}}} = Numscript.run(script)
   end
 
-  @tag :tempo
-  test "tempo por execução" do
+  test "interpreter version" do
+    assert {:ok, "v" <> _} = Numscript.interpreter_version()
+  end
+
+  test "many calls in parallel share the pool" do
+    results =
+      1..200
+      |> Task.async_stream(fn i -> Numscript.run(@split, %{"amount" => {"USD/2", i * 10}}) end,
+        max_concurrency: 32
+      )
+      |> Enum.map(fn {:ok, r} -> r end)
+
+    assert Enum.all?(results, &match?({:ok, %{postings: [_, _, _]}}, &1))
+  end
+
+  @tag :timing
+  test "time per call" do
     {us, _} =
       :timer.tc(fn ->
-        for _ <- 1..20, do: {:ok, _} = Numscript.run(@divisao, %{"valor" => "BRL/2 1000"})
+        for _ <- 1..200, do: {:ok, _} = Numscript.run(@split, %{"amount" => "USD/2 1000"})
       end)
 
-    ms = us / 20 / 1000
-    IO.puts("\n  numscript run: #{Float.round(ms, 2)} ms por execução")
-    assert ms < 100
+    ms = us / 200 / 1000
+    IO.puts("\n  numscript run: #{Float.round(ms, 2)} ms per call")
+    assert ms < 20
   end
 end
