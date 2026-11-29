@@ -35,6 +35,7 @@ defmodule Numscript.MixProject do
   defp deps do
     [
       {:wasmex, "~> 0.18.1"},
+      {:nimble_pool, "~> 1.1"},
       {:ex_doc, "~> 0.38", only: :dev, runtime: false}
     ]
   end

@@ -3,7 +3,16 @@ defmodule Numscript.Error do
   A parse, execution or runtime error.
 
   `kind` is the error's name in the interpreter (`"MissingFundsErr"`,
-  `"ParserError"`, `"MissingVariableErr"`, ...) or `"Runtime"`/`"Timeout"`.
+  `"ParserError"`, `"MissingVariableErr"`, ...) or one of this library's:
+
+    * `"InvalidInput"` - a variable, balance, metadata value or script that
+      cannot be passed to the interpreter (a float, a map, invalid UTF-8, the
+      same name given as an atom and as a string, ...)
+    * `"UnlockedDependencies"` - with the balances read, the script would touch
+      accounts the `:balances` function was not given (`details["unlocked"]`)
+    * `"Timeout"` - no free instance, or the script ran past `:timeout`
+    * `"Runtime"` - the WebAssembly instance failed (out of `memory_limit`, ...)
+
   `start`/`end` are `{line, column}`, counting from 1, when the error points
   at a piece of the script. `details` has the error's fields (for example
   `"needed"`, `"available"` and `"asset"` for missing funds).

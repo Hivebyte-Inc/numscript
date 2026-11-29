@@ -49,16 +49,28 @@ defmodule Numscript.Runtime do
     end
   end
 
-  @doc "Sends `request` (a map) to the interpreter and returns the decoded response."
+  @doc """
+  Sends `request` (a map) to the interpreter and returns the decoded response.
+
+  `:timeout` (ms, default #{@default_timeout}) covers the whole call: waiting
+  for a free instance and running.
+  """
   @spec call(map(), keyword()) :: {:ok, map()} | {:error, Numscript.Error.t()}
   def call(request, opts \\ []) do
     timeout = Keyword.get(opts, :timeout, @default_timeout)
+    # Internal: which pool to use (tests start their own).
+    pool = Keyword.get(opts, :pool, Numscript.Pool)
     json = request |> complete_newline() |> JSON.encode!()
+    deadline = System.monotonic_time(:millisecond) + timeout
 
     result =
       Numscript.Pool.with_instance(
-        fn instance -> Numscript.Instance.request(instance, json, timeout) end,
-        timeout + 5_000
+        pool,
+        fn instance ->
+          left = max(deadline - System.monotonic_time(:millisecond), 1)
+          Numscript.Instance.request(instance, json, left)
+        end,
+        timeout
       )
 
     case result do
@@ -66,10 +78,11 @@ defmodule Numscript.Runtime do
         {:ok, JSON.decode!(response)}
 
       {:error, :timeout} ->
-        {:error, Numscript.Error.new("Timeout", "the script took longer than #{timeout} ms")}
+        {:error, Numscript.Error.new("Timeout", "the call took longer than #{timeout} ms")}
 
       {:error, reason} ->
-        {:error, Numscript.Error.new("Runtime", to_string(reason))}
+        {:error,
+         Numscript.Error.new("Runtime", if(is_binary(reason), do: reason, else: inspect(reason)))}
     end
   end
 
