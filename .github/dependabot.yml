@@ -1,0 +1,21 @@
+# Elixir deps and GitHub Actions: weekly PRs, minor/patch grouped.
+# The interpreter (wasm/go.mod) is NOT here: upgrading it means rebuilding the
+# WASM and checking test/experimental_test.exs, which the upgrade-interpreter
+# workflow does.
+version: 2
+updates:
+  - package-ecosystem: mix
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      mix:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

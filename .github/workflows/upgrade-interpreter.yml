@@ -1,0 +1,71 @@
+name: upgrade-interpreter
+
+# Weekly: if Formance released a new github.com/formancehq/numscript, rebuild
+# the WASM with it, run the whole suite (test/experimental_test.exs is the
+# contract for experimental features) and open a PR. A red suite still opens
+# the PR, marked as failing, so the change is visible.
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: wasm/go.mod
+          cache-dependency-path: wasm/go.sum
+
+      - name: Latest version
+        id: v
+        run: |
+          atual=$(cd wasm && go list -m -f '{{.Version}}' github.com/formancehq/numscript)
+          nova=$(curl -sf https://proxy.golang.org/github.com/formancehq/numscript/@latest | jq -r .Version)
+          echo "atual=$atual" >> "$GITHUB_OUTPUT"
+          echo "nova=$nova" >> "$GITHUB_OUTPUT"
+          echo "current $atual, latest $nova"
+
+      - name: Rebuild the WASM
+        if: steps.v.outputs.nova != steps.v.outputs.atual
+        run: |
+          cd wasm && go get github.com/formancehq/numscript@${{ steps.v.outputs.nova }} && go mod tidy && cd ..
+          make wasm
+
+      - uses: erlef/setup-beam@v1
+        if: steps.v.outputs.nova != steps.v.outputs.atual
+        with:
+          otp-version: "28"
+          elixir-version: "1.19"
+
+      - name: Test
+        id: test
+        if: steps.v.outputs.nova != steps.v.outputs.atual
+        continue-on-error: true
+        run: |
+          mix deps.get
+          mix test 2>&1 | tee test.log
+
+      - uses: peter-evans/create-pull-request@v7
+        if: steps.v.outputs.nova != steps.v.outputs.atual
+        with:
+          branch: upgrade-interpreter/${{ steps.v.outputs.nova }}
+          commit-message: "deps: numscript interpreter ${{ steps.v.outputs.nova }}"
+          title: "${{ steps.test.outcome == 'success' && '' || '[FAILING] ' }}deps: numscript interpreter ${{ steps.v.outputs.atual }} → ${{ steps.v.outputs.nova }}"
+          body: |
+            Rebuilt `priv/numscript.wasm` with `github.com/formancehq/numscript@${{ steps.v.outputs.nova }}`.
+
+            Test suite: **${{ steps.test.outcome }}**${{ steps.test.outcome != 'success' && ' — check the run log; test/experimental_test.exs failing means existing scripts would behave differently.' || '' }}
+
+            Release notes: https://github.com/formancehq/numscript/releases
+          add-paths: |
+            wasm/go.mod
+            wasm/go.sum
+            priv/numscript.wasm
+            priv/numscript.wasm.sha256

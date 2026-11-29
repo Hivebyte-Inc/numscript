@@ -1,24 +1,57 @@
 name: ci
+
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
 jobs:
-  test:
+  wasm:
+    name: WASM matches its source (reproducible build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: wasm/go.mod
-      - name: The WASM matches its source (reproducible build)
-        run: |
-          make wasm
-          git diff --exit-code priv/numscript.wasm.sha256
+          cache-dependency-path: wasm/go.sum
+      - run: make wasm
+      - run: git diff --exit-code priv/numscript.wasm.sha256
+
+  test:
+    name: test (Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elixir: "1.18"
+            otp: "27"
+          - elixir: "1.19"
+            otp: "28"
+            lint: true
+    steps:
+      - uses: actions/checkout@v4
       - uses: erlef/setup-beam@v1
         with:
-          otp-version: "28"
-          elixir-version: "1.19"
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ matrix.otp }}-${{ matrix.elixir }}-${{ hashFiles('mix.lock') }}
       - run: mix deps.get
       - run: mix format --check-formatted
+        if: matrix.lint
       - run: mix compile --warnings-as-errors
       - run: mix test
+      - name: Package and docs build
+        if: matrix.lint
+        run: |
+          mix hex.build
+          MIX_ENV=dev mix docs

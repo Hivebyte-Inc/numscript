@@ -14,12 +14,16 @@ defmodule Numscript.MixProject do
       description:
         "Numscript, Formance's DSL for moving money: the official interpreter compiled to WebAssembly, running in Wasmex.",
       source_url: @source,
-      docs: [main: "readme", extras: ["README.md", "NOTICE"], source_ref: "v#{@version}"],
+      docs: [
+        main: "readme",
+        extras: ["README.md", "CHANGELOG.md", "NOTICE"],
+        source_ref: "v#{@version}"
+      ],
       package: [
         licenses: ["MIT"],
         links: %{"Source" => @source, "Numscript" => "https://github.com/formancehq/numscript"},
         files:
-          ~w(lib priv/numscript.wasm priv/numscript.wasm.sha256 wasm/main.go wasm/go.mod wasm/go.sum Makefile mix.exs README.md LICENSE NOTICE)
+          ~w(lib priv/numscript.wasm priv/numscript.wasm.sha256 wasm/main.go wasm/go.mod wasm/go.sum Makefile mix.exs README.md CHANGELOG.md LICENSE NOTICE)
       ]
     ]
   end
