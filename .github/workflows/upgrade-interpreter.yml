@@ -17,8 +17,8 @@ jobs:
   upgrade:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: wasm/go.mod
           cache-dependency-path: wasm/go.sum
@@ -52,7 +52,7 @@ jobs:
           mix deps.get
           mix test 2>&1 | tee test.log
 
-      - uses: peter-evans/create-pull-request@v7
+      - uses: peter-evans/create-pull-request@v8
         if: steps.v.outputs.nova != steps.v.outputs.atual
         with:
           branch: upgrade-interpreter/${{ steps.v.outputs.nova }}

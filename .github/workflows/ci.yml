@@ -13,8 +13,8 @@ jobs:
     name: WASM matches its source (reproducible build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: wasm/go.mod
           cache-dependency-path: wasm/go.sum
@@ -34,12 +34,12 @@ jobs:
             otp: "28"
             lint: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: erlef/setup-beam@v1
         with:
           otp-version: ${{ matrix.otp }}
           elixir-version: ${{ matrix.elixir }}
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             deps
