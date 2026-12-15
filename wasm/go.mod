@@ -2,7 +2,7 @@ module github.com/Hivebyte-Inc/numscript/wasm
 
 go 1.27.2
 
-require github.com/formancehq/numscript v0.1.3
+require github.com/formancehq/numscript v0.1.5
 
 require (
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
